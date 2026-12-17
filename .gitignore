@@ -1,0 +1,30 @@
+# 运行数据 / 个人配置
+config.json
+instances.json
+mc_auth_cache.json
+log/
+instances/
+plugins/
+launcher/
+jdk/
+jdk-25/
+commands.txt
+console.log
+*.log
+.lock
+
+# 二进制、构建产物
+*.jar
+*.zip
+*.exe
+build/
+dist/
+__pycache__/
+*.pyc
+*.spec
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
