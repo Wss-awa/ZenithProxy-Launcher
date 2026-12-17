@@ -20,7 +20,7 @@
 
 ## 下载（整合包）
 
-在 [Releases](../../releases) 里下载 `ZenithProxy启动器.zip`（约 200 MB，内含启动器 exe + 自带 Java 25 + ZenithProxy jar + 插件），解压后双击 `ZenithProxy启动器.exe` 即可，**不需要另外安装 Python 或 Java**。
+在 [Releases](../../releases) 里下载 `ZenithProxy.zip`（约 200 MB；GitHub 会去掉附件名里的中文，所以不是 `ZenithProxy启动器.zip`）。内含启动器 exe + 自带 Java 25 + ZenithProxy jar + 插件，解压后双击 `ZenithProxy启动器.exe` 即可，**不需要另外安装 Python 或 Java**。
 
 首次使用步骤：
 
