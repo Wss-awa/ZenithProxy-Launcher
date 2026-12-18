@@ -1,7 +1,7 @@
 # ZenithProxy 启动器（非官方）
 
 一个为 [ZenithProxy](https://github.com/rfresh2/ZenithProxy) 打造的 Windows 图形启动器，使用 Python + customtkinter 编写。
-支持多实例、隐藏控制台窗口、离线/正版账号、登录指令、白名单管理、MC 版本切换等；可打包成 exe 并附带 Java 做成便携整合包。
+支持多实例、隐藏控制台窗口、离线/正版账号、登录指令、白名单管理、MC 版本切换、内置命令指南等；可打包成 exe 并附带 Java 做成便携整合包。
 
 > **非官方项目**：与 ZenithProxy 作者 rfresh2、Mojang Studios、3c3u 或任何服务器均无关联。使用本工具产生的任何后果由使用者自行承担；请遵守目标服务器的规则。
 
@@ -14,6 +14,7 @@
 - **目标服务器 + 端口**：可在界面修改
 - **白名单管理**：添加/删除；正版名查 Mojang UUID，查不到按离线 UUID
 - **控制台指令**：发送任意 ZenithProxy 指令（状态 / 帮助 / 重连 / 发送登录）
+- **【命令】卡片**：内置 ZenithProxy 3.4.7 的 92 个内置命令与中文使用指南，支持分类筛选和关键词搜索（只读，不提供复制功能）
 - **MC 版本切换**：选择 MC 版本后自动下载对应的 ZenithProxy.jar（走 GitHub 发布通道）
 - **关闭只是隐藏**：代理在后台继续运行；`退出程序` 才真正停止
 - 深色圆角界面、铜傀儡图标、任务栏图标
@@ -69,6 +70,7 @@ build.bat
 
 ```
 launcher_gui.py       启动器源码
+commands_guide.py     命令指南数据（随启动器打包）
 icon.ico / icon.png   图标
 config.example.json   配置模板（不含个人数据）
 requirements.txt      运行依赖

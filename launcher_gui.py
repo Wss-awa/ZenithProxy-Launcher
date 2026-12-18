@@ -29,6 +29,17 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+try:
+    from commands_guide import (COMMANDS as GUIDE_COMMANDS, GUIDE_INTRO, GUIDE_VERSION,
+                                CATEGORY_ORDER as GUIDE_CATEGORY_ORDER,
+                                CATEGORY_TITLES as GUIDE_CATEGORY_TITLES)
+except Exception:
+    GUIDE_COMMANDS = []
+    GUIDE_INTRO = "命令指南数据未加载。"
+    GUIDE_VERSION = ""
+    GUIDE_CATEGORY_ORDER = []
+    GUIDE_CATEGORY_TITLES = {}
+
 def _base_dir():
     """打包成 exe 后以 exe 所在目录为 BASE；直接跑脚本时用脚本目录"""
     if getattr(sys, "frozen", False):
@@ -588,6 +599,12 @@ class App:
         self._hidden_notice = False
         self._busy = False
         self.inst_buttons = []
+        self._guide_win = None
+        self._guide_text = None
+        self._guide_search_var = None
+        self._guide_cat_var = None
+        self._guide_count_var = None
+        self._guide_icon_img = None
 
         root.title("ZenithProxy 启动器")
         root.configure(fg_color=BG)
@@ -629,6 +646,20 @@ class App:
             left, fg_color="transparent", corner_radius=0,
             scrollbar_button_color=CARD2, scrollbar_button_hover_color=CARD2_HOVER)
         self.inst_list_frame.pack(fill="both", expand=True, padx=8)
+
+        # ---------- 左：命令卡片
+        cmd_card = ctk.CTkFrame(left, fg_color=CARD2, corner_radius=14)
+        cmd_card.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkLabel(cmd_card, text="命令", font=FONT_BOLD, text_color=TEXT, anchor="w").pack(
+            fill="x", padx=14, pady=(10, 0))
+        ctk.CTkLabel(cmd_card, text="全部指令与使用指南 · %d 个内置命令" % len(GUIDE_COMMANDS),
+                     font=FONT_SMALL, text_color=MUTED, anchor="w", justify="left",
+                     wraplength=250).pack(fill="x", padx=14, pady=(0, 4))
+        self.cmd_guide_btn = ctk.CTkButton(
+            cmd_card, text="打开命令指南  →", font=FONT_SMALL, height=30, corner_radius=9,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=ACCENT_TEXT,
+            command=self.open_command_guide)
+        self.cmd_guide_btn.pack(fill="x", padx=12, pady=(2, 10))
 
         row1 = ctk.CTkFrame(left, fg_color="transparent", corner_radius=0)
         row1.pack(fill="x", padx=12, pady=(8, 12))
@@ -1354,6 +1385,166 @@ class App:
         except Exception as e:
             self.log("[启动器] 复制失败: %r" % (e,))
 
+    def open_command_guide(self):
+        """打开【命令】窗口：全部 ZenithProxy 内置命令 + 中文使用指南。"""
+        existing = self._guide_win
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    existing.focus_force()
+                    return
+            except Exception:
+                pass
+
+        win = ctk.CTkToplevel(self.root)
+        self._guide_win = win
+        win.title("命令 · ZenithProxy 使用指南")
+        win.configure(fg_color=BG)
+        try:
+            win.update_idletasks()
+            scale = max(1.0, win.winfo_fpixels("1i") / 96.0)
+            sw = win.winfo_screenwidth() / scale
+            sh = win.winfo_screenheight() / scale
+            w = min(1080, max(760, sw - 100))
+            h = min(820, max(560, sh - 160))
+            x = max(0, int((sw - w) // 2))
+            y = max(0, int((sh - h) // 3))
+        except Exception:
+            w, h, x, y = 1000, 700, 50, 50
+        win.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        win.minsize(720, 480)
+        try:
+            ico = os.path.join(BASE, "icon.ico")
+            if os.path.isfile(ico):
+                win.iconbitmap(ico)
+            png = os.path.join(BASE, "icon.png")
+            if os.path.isfile(png):
+                self._guide_icon_img = tk.PhotoImage(file=png)
+                win.iconphoto(True, self._guide_icon_img)
+        except Exception:
+            pass
+
+        header = ctk.CTkFrame(win, fg_color="transparent", corner_radius=0)
+        header.pack(fill="x", padx=20, pady=(16, 6))
+        ctk.CTkLabel(header, text="命令", font=FONT_TITLE, text_color=TEXT, anchor="w").pack(side="left")
+        ctk.CTkLabel(header, text=GUIDE_VERSION, font=FONT_SMALL, text_color=MUTED,
+                     anchor="w").pack(side="left", padx=(12, 0), pady=(6, 0))
+
+        controls = ctk.CTkFrame(win, fg_color="transparent", corner_radius=0)
+        controls.pack(fill="x", padx=20, pady=(2, 6))
+        ctk.CTkLabel(controls, text="搜索：", font=FONT_SMALL, text_color=MUTED).pack(side="left", padx=(0, 6))
+        self._guide_search_var = tk.StringVar()
+        search = ctk.CTkEntry(controls, textvariable=self._guide_search_var, height=34,
+                              corner_radius=10, fg_color=FIELD, border_width=1, border_color="#2d3748",
+                              text_color=TEXT, placeholder_text_color=MUTED,
+                              font=FONT_SMALL, placeholder_text="搜索命令、别名、中文说明或用法…")
+        search.pack(side="left", fill="x", expand=True)
+        titles = [GUIDE_CATEGORY_TITLES.get(c, c) for c in GUIDE_CATEGORY_ORDER]
+        self._guide_cat_var = tk.StringVar(value="全部")
+        seg = ctk.CTkSegmentedButton(controls, values=["全部"] + titles,
+                                     variable=self._guide_cat_var,
+                                     command=lambda *_: self._render_command_guide(),
+                                     height=32, corner_radius=10, font=FONT_SMALL,
+                                     fg_color=CARD2, selected_color=ACCENT,
+                                     selected_hover_color=ACCENT_HOVER,
+                                     unselected_color=CARD2, unselected_hover_color=CARD2_HOVER,
+                                     text_color=TEXT)
+        seg.pack(side="left", padx=(10, 0))
+
+        status_row = ctk.CTkFrame(win, fg_color="transparent", corner_radius=0)
+        status_row.pack(fill="x", padx=20, pady=(0, 4))
+        self._guide_count_var = tk.StringVar(value="")
+        ctk.CTkLabel(status_row, textvariable=self._guide_count_var, font=FONT_SMALL,
+                     text_color=MUTED, anchor="w").pack(side="left")
+        ctk.CTkButton(status_row, text="关闭", font=FONT_SMALL, height=28, width=64,
+                      corner_radius=9, fg_color=CARD2, hover_color=CARD2_HOVER, text_color=TEXT,
+                      command=self._close_command_guide).pack(side="right")
+
+        self._guide_text = ctk.CTkTextbox(win, fg_color="#0a0e14", corner_radius=14,
+                                          border_width=0, text_color="#c7d2e5", font=FONT,
+                                          wrap="word")
+        self._guide_text.pack(fill="both", expand=True, padx=20, pady=(0, 14))
+        self._guide_text.configure(state="disabled")
+        # 指南窗口不再提供任何复制操作（含 Ctrl+C / Ctrl+Insert）。
+        for seq in ("<Control-c>", "<Control-C>", "<Control-Insert>", "<<Copy>>"):
+            try:
+                self._guide_text.bind(seq, lambda e: "break")
+            except Exception:
+                pass
+
+        self._guide_search_var.trace_add("write", lambda *a: self._render_command_guide())
+        win.bind("<Control-f>", lambda e: (search.focus_set(), "break")[1])
+        win.bind("<Escape>", lambda e: self._close_command_guide())
+        win.protocol("WM_DELETE_WINDOW", self._close_command_guide)
+        self._render_command_guide()
+
+    def _close_command_guide(self):
+        win = self._guide_win
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        self._guide_win = None
+        self._guide_text = None
+        self._guide_search_var = None
+        self._guide_cat_var = None
+        self._guide_count_var = None
+
+    def _render_command_guide(self):
+        tb = self._guide_text
+        if tb is None:
+            return
+        query = self._guide_search_var.get().strip().lower()
+        selected = self._guide_cat_var.get()
+        title_to_cat = {v: k for k, v in GUIDE_CATEGORY_TITLES.items()}
+        cat_filter = title_to_cat.get(selected) if selected != "全部" else None
+        tokens = [t for t in query.split() if t]
+
+        def match(c):
+            if cat_filter and c.get("category") != cat_filter:
+                return False
+            if not tokens:
+                return True
+            hay = (c.get("name", "") + " " + " ".join(c.get("aliases") or []) + " " +
+                   c.get("summary", "") + " " + " ".join(c.get("usage") or [])).lower()
+            return all(t in hay for t in tokens)
+
+        lines = [GUIDE_INTRO, ""]
+        shown = 0
+        for cat in GUIDE_CATEGORY_ORDER:
+            items = [c for c in GUIDE_COMMANDS if c.get("category") == cat and match(c)]
+            if not items:
+                continue
+            lines.append("◆ %s（%s） · %d 个命令" % (GUIDE_CATEGORY_TITLES.get(cat, cat), cat, len(items)))
+            lines.append("")
+            for c in items:
+                shown += 1
+                head = "【%s】" % c.get("name", "")
+                if c.get("aliases"):
+                    head += "  别名：" + " / ".join(c["aliases"])
+                lines.append(head)
+                lines.append("  " + c.get("summary", ""))
+                lines.append("  用法：")
+                for u in (c.get("usage") or []):
+                    lines.append("    " + u)
+                lines.append("")
+        if shown == 0:
+            lines.append("没有匹配的命令；换一个搜索词或分类试试。")
+        text = "\n".join(lines).rstrip() + "\n"
+        try:
+            tb.configure(state="normal")
+            tb.delete("1.0", "end")
+            tb.insert("end", text)
+            tb.configure(state="disabled")
+            if self._guide_count_var is not None:
+                self._guide_count_var.set("显示 %d / %d 个命令" % (shown, len(GUIDE_COMMANDS)))
+            tb.see("1.0")
+        except Exception:
+            pass
+
     def set_controls(self, running, has_instance=True):
         if not has_instance or self.current is None:
             for w in (self.start_btn, self.stop_btn, self.save_btn,
@@ -1886,6 +2077,7 @@ def apply_taskbar_icon(root):
 
 def main():
     autostart = "--autostart" in sys.argv
+    open_guide = "--command-guide" in sys.argv
     if show_existing_window():
         return
     try:
@@ -1902,6 +2094,8 @@ def main():
     root = ctk.CTk(fg_color=BG)
     init_fonts()
     app = App(root, autostart=autostart)
+    if open_guide:
+        root.after(250, app.open_command_guide)
     root.update_idletasks()
     apply_taskbar_icon(root)
     root.after(800, lambda: apply_taskbar_icon(root))
