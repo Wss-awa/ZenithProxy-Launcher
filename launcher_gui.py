@@ -68,6 +68,80 @@ INSTANCES_DIR = os.path.join(BASE, "instances")
 REGISTRY = os.path.join(BASE, "instances.json")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
+# 日志缓冲保护：一个实例刷错误日志时，不能把界面拖死。
+LOG_BACKLOG_LIMIT = 2000
+PUMP_MAX_EVENTS = 120
+PUMP_TIME_BUDGET = 0.012
+FLOOD_WARNING = ("[启动器] 日志输出过快，已省略刷屏内容（完整日志仍写在实例的 log 文件夹里）。"
+                 "如果实例反复刷屏，请停止该代理并检查账号/登录指令。")
+
+
+def status_from_log(line):
+    """从一行 ZenithProxy 输出推断实例状态。"""
+    s = line.strip()
+    if "Starting ZenithProxy" in s:
+        return "启动中…"
+    if "Connecting to" in s:
+        return "连接中…"
+    if s == "Online":
+        return "在线"
+    if s == "Disconnected" or "AutoReconnecting" in s or \
+            ("Disconnected" in s and ("[Client]" in s or "[Auth]" in s)):
+        return "已断开（重连中）"
+    if "Reconnect" in s or "Reconnecting" in s:
+        return "重连中…"
+    return None
+
+
+def _find_stale_proxy_pids(instances):
+    """通过 WMI 找本启动器各实例目录下残留的 ZenithProxy java 进程（上次异常退出的）。"""
+    jars = []
+    for inst in instances:
+        try:
+            jars.append(os.path.abspath(inst.jar()).lower())
+        except Exception:
+            pass
+    if not jars:
+        return []
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    literals = ",".join("'" + p.replace("'", "''") + "'" for p in jars)
+    script = (
+        "$paths = @(" + literals + "); "
+        "Get-CimInstance Win32_Process -Filter \"Name='java.exe'\" | ForEach-Object { "
+        "$c = $_.CommandLine; if ($c) { $lc = $c.ToLower(); "
+        "foreach ($p in $paths) { if ($lc.Contains($p)) { $_.ProcessId; break } } } }"
+    )
+    for exe in ("powershell.exe", "pwsh.exe"):
+        try:
+            r = subprocess.run(
+                [exe, "-NoProfile", "-NonInteractive", "-Command", script],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags)
+        except FileNotFoundError:
+            continue
+        except Exception:
+            return []
+        pids = []
+        for tok in (r.stdout or "").split():
+            if tok.isdigit():
+                pids.append(int(tok))
+        return sorted(set(pids))
+    return []
+
+
+def _kill_proxy_pids(pids):
+    killed, failed = [], []
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for pid in pids:
+        try:
+            r = subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=10, creationflags=flags)
+            (killed if r.returncode == 0 else failed).append(pid)
+        except Exception:
+            failed.append(pid)
+    return killed, failed
+
 JVM_ARGS = [
     "-XX:+IgnoreUnrecognizedVMOptions",
     "-XX:+UnlockExperimentalVMOptions",
@@ -754,6 +828,23 @@ class App:
             self.current = self.instances[0]
         self.refresh_list()
         self.load_current()
+        self._cleanup_stale_proxies()
+
+    def _cleanup_stale_proxies(self):
+        """启动时清理上次异常退出（如界面卡死被强制结束）留下的代理，避免端口被占用。"""
+        try:
+            pids = _find_stale_proxy_pids(self.instances)
+        except Exception:
+            pids = []
+        active = {i.proc.pid for i in self.instances if i.is_running()}
+        pids = [p for p in pids if p not in active]
+        if not pids:
+            return
+        killed, failed = _kill_proxy_pids(pids)
+        if killed:
+            self.log("[启动器] 已结束上次异常退出残留的代理进程：PID %s" % ", ".join(map(str, killed)))
+        if failed:
+            self.log("[启动器] 以下残留代理进程无法结束：PID %s" % ", ".join(map(str, failed)))
 
     def refresh_list(self):
         for w in self.inst_buttons:
@@ -1437,6 +1528,24 @@ class App:
         self.log("[版本] 切换失败：%s" % msg)
         messagebox.showerror("切换版本失败", msg)
 
+    def _find_same_account_peer(self, inst, premium, user, target_addr, target_port):
+        """找另一个正在运行、目标相同且账号相同的实例（同时上线会互相踢）。"""
+        me = (inst.user if premium else user) or ""
+        me = me.strip()
+        if not me:
+            return None
+        for other in self.instances:
+            if other is inst or not other.is_running():
+                continue
+            if (other.target_addr or "").strip().lower() != target_addr.strip().lower():
+                continue
+            if int(other.target_port or 0) != int(target_port):
+                continue
+            ou = (other.user or "").strip()
+            if ou and ou.lower() == me.lower():
+                return other
+        return None
+
     def start_proxy(self):
         inst = self.current
         if inst is None or inst.is_running():
@@ -1465,9 +1574,34 @@ class App:
         if not os.path.isfile(inst.jar()):
             messagebox.showerror("错误", "找不到 %s" % inst.jar())
             return
+        peer = self._find_same_account_peer(inst, premium, user, target_addr, target_port)
+        if peer is not None:
+            if not messagebox.askyesno(
+                    "账号冲突警告",
+                    "实例 %s 正在用同一个账号 %s 连接 %s:%d。\n\n"
+                    "同一个账号同时运行两个代理会被服务器互相踢下线，"
+                    "可能让代理不断重连并刷错误日志。\n"
+                    "多个实例请给每个实例使用不同的账号。\n\n仍要启动吗？"
+                    % (peer.name, (inst.user if premium else user) or user, target_addr, target_port),
+                    default=messagebox.NO):
+                return
         if port_in_use(port):
-            messagebox.showwarning("提示", "端口 %d 已被占用（已有代理或其他程序在运行），请先停止它。" % port)
-            return
+            stale = []
+            try:
+                stale = _find_stale_proxy_pids([inst])
+            except Exception:
+                pass
+            active = {i.proc.pid for i in self.instances if i.is_running()}
+            stale = [p for p in stale if p not in active]
+            if stale:
+                killed, _ = _kill_proxy_pids(stale)
+                if killed:
+                    self.log("[启动器] 已结束残留代理进程（PID %s），端口已尝试释放"
+                             % ", ".join(map(str, killed)))
+                    time.sleep(0.4)
+            if port_in_use(port):
+                messagebox.showwarning("提示", "端口 %d 已被占用（已有代理或其他程序在运行），请先停止它。" % port)
+                return
         try:
             save_instance_config(inst.path, user, pw, port, "premium" if premium else "offline",
                                  target_addr, target_port)
@@ -1510,30 +1644,55 @@ class App:
         threading.Thread(target=self._reader, args=(inst, inst.proc), daemon=True).start()
 
     def _reader(self, inst, proc):
+        flooded = False
+        known_status = inst.status
         try:
-            for line in proc.stdout:
-                self.q.put(("line", inst, line))
+            for raw in proc.stdout:
+                new = status_from_log(ANSI_RE.sub("", raw))
+                if new and new != known_status:
+                    known_status = new
+                    self.q.put(("status", inst, new))
+                # 刷屏时丢弃显示队列里的旧日志，但状态变化仍然单独排队，不会被洪水淹没。
+                if self.q.qsize() >= LOG_BACKLOG_LIMIT:
+                    if not flooded:
+                        flooded = True
+                        self.q.put(("line", inst, FLOOD_WARNING))
+                    continue
+                self.q.put(("line", inst, raw))
         except Exception as e:
             self.q.put(("line", inst, "[启动器] 读取输出出错: %r" % (e,)))
         finally:
             self.q.put(("exit", inst, proc))
 
     def _pump(self):
-        try:
-            while True:
+        started = time.perf_counter()
+        handled = 0
+        while handled < PUMP_MAX_EVENTS and (time.perf_counter() - started) < PUMP_TIME_BUDGET:
+            try:
                 kind, inst, payload = self.q.get_nowait()
-                if kind == "line":
-                    self._on_line(inst, payload)
-                elif kind == "version_done":
-                    self._on_version_done(inst, payload)
-                elif kind == "version_fail":
-                    self._on_version_fail(inst, payload)
-                else:
-                    self._on_exit(inst, payload)
-        except queue.Empty:
-            pass
+            except queue.Empty:
+                break
+            handled += 1
+            if kind == "line":
+                self._on_line(inst, payload)
+            elif kind == "status":
+                self._on_status(inst, payload)
+            elif kind == "version_done":
+                self._on_version_done(inst, payload)
+            elif kind == "version_fail":
+                self._on_version_fail(inst, payload)
+            else:
+                self._on_exit(inst, payload)
         if not self._closing:
-            self.root.after(100, self._pump)
+            self.root.after(20 if not self.q.empty() else 100, self._pump)
+
+    def _on_status(self, inst, new):
+        if new == inst.status:
+            return
+        inst.status = new
+        if inst is self.current:
+            self.set_status(new)
+        self.refresh_list()
 
     def _on_line(self, inst, raw):
         line = ANSI_RE.sub("", raw).rstrip("\r\n")
@@ -1547,25 +1706,6 @@ class App:
                 self.log_text.delete("1.0", "200.0")
             self.log_text.see("end")
             self.log_text.configure(state="disabled")
-
-        s = line.strip()
-        new = None
-        if "Starting ZenithProxy" in s:
-            new = "启动中…"
-        elif "Connecting to" in s:
-            new = "连接中…"
-        elif s == "Online":
-            new = "在线"
-        elif s == "Disconnected" or "AutoReconnecting" in s or \
-                ("Disconnected" in s and ("[Client]" in s or "[Auth]" in s)):
-            new = "已断开（重连中）"
-        elif "Reconnect" in s or "Reconnecting" in s:
-            new = "重连中…"
-        if new and new != inst.status:
-            inst.status = new
-            if inst is self.current:
-                self.set_status(new)
-            self.refresh_list()
 
     def _on_exit(self, inst, proc):
         if proc is not inst.proc:
